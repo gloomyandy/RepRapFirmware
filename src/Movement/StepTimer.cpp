@@ -173,7 +173,7 @@ void StepTimer::Init() noexcept
 	NVIC_EnableIRQ(STEP_TC_IRQN);
 #endif
 
-#if SUPPORT_CAN_EXPANSION
+#if SUPPORT_REMOTE_COMMANDS
 	minReceiveDelay = 0xFFFFFFFF;
 #endif
 }
@@ -657,6 +657,12 @@ bool StepTimer::ScheduleCallback(Ticks when) noexcept
 {
 	BasePriorityBooster booster(NvicPriorityStep);
 	return ScheduleCallbackFromIsr(when);
+}
+
+bool StepTimer::ScheduleMovementCallback(Ticks when) noexcept
+{
+	BasePriorityBooster booster(NvicPriorityStep);
+	return ScheduleMovementCallbackFromIsr(when);
 }
 
 // Cancel any scheduled callback for this timer. Harmless if there is no callback scheduled.

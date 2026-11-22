@@ -913,6 +913,7 @@ void WiFiInterface::Spin() noexcept
 					if (SendCommand(NetworkCommand::networkGetStatus, 0, 0, nullptr, 0, status) >= (int32_t)MinimumStatusResponseLength)
 					{
 						ipAddress.SetV4LittleEndian(status.Value().ipAddress);
+						macAddress.SetFromBytes(status.Value().macAddress);
 						actualSsid.copy(status.Value().ssid);
 					}
 					InitSockets();
@@ -1199,6 +1200,7 @@ bool WiFiInterface::ImportTlsFromSd(const StringRef& reply) noexcept
 
 	supportsTls = true;
 
+#if HAS_MASS_STORAGE || HAS_SBC_INTERFACE
 	// Securely delete the SD copies - they now live in ESP flash
 	String<MaxFilenameLength> path;
 	path.copy(TlsCertFile);
@@ -1207,6 +1209,9 @@ bool WiFiInterface::ImportTlsFromSd(const StringRef& reply) noexcept
 	(void)MassStorage::SecureDelete(path.GetRef(), ErrorMessageMode::messageAlways);
 
 	reply.copy("TLS cert/key imported to WiFi module flash; SD copies wiped and deleted");
+#else
+	reply.copy("TLS cert/key imported to WiFi module flash");
+#endif
 	return true;
 }
 

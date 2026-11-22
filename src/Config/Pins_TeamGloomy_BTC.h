@@ -4,6 +4,7 @@
 #include "sd_mmc.h"
 #include "NVMEmulation.h"
 #include <UART/UartParameters.h>
+#include <CanParameters.h>
 
 #if !defined(COMBINEDFW)
 # error "unsupported network build options"
@@ -163,7 +164,10 @@ constexpr unsigned int MaxTriggers = 32;            // Must be <= 32 because we 
 #if SUPPORT_CAN_EXPANSION
 constexpr size_t MaxCanDrivers = 30;
 constexpr size_t MaxCanBoards = 20;
-constexpr unsigned int CanDeviceNumber = 0;			// we use FDCAN1 (which is device 0)
+constexpr CanParameters PrimaryCanParams =
+{
+	.instanceNumber = 0
+};
 #endif
 #else
 constexpr size_t MaxPortsPerHeater = 2;
