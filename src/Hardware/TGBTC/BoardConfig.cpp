@@ -189,11 +189,6 @@ static const boardConfigEntry_t boardConfigs[]=
 #if SUPPORT_ACCELEROMETERS
     {"accelerometer.spiChannel", &AccelerometerSpiChannel, 1, cvUint8Type},
 #endif
-#if USE_SPICAN
-    {"can.spiChannel", &CanSpiChannel, 1, cvUint8Type},
-    {"can.csPin", &CanCsPin, 1, cvPinType},
-    {"can.spiFrequencyHz", &CanSpiFrequency, 1, cvUint32Type},
-#endif
 #if STM32H7
     {"can.readPin", &CanReadPin, 1, cvPinType},
     {"can.writePin", &CanWritePin, 1, cvPinType},
@@ -274,9 +269,6 @@ static void ClearConfig() noexcept
 #if HAS_SBC_INTERFACE
     SbcCsPinConfig = PB_12;
     SbcSpiChannel = SSP2;
-#endif
-#if USE_SPICAN
-    CanSpiFrequency = 15000000;
 #endif
 #if STM32H7
     CanReadPin = PB_8;
@@ -459,10 +451,6 @@ static void ConfigureGPIOPins() noexcept
     SetPinMode(LcdBeepPin, OUTPUT_LOW);
     // Set the 12864 display CS pin low to prevent it from receiving garbage due to other SPI traffic
     SetPinMode(LcdCSPin, OUTPUT_LOW);
-#if USE_SPICAN
-    SetPinMode(CanCsPin, OUTPUT_HIGH);
-#endif
-
     //Init Diagnostcs Pin
 #if STARTUP_DELAY
     if ((CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) != 0)

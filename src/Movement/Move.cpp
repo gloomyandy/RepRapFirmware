@@ -278,6 +278,7 @@ constexpr ObjectModelTableEntry Move::objectModelTable[] =
 	{ "printingJerk",		OBJECT_MODEL_FUNC(InverseConvertSpeedToMmPerMin(self->GetPrintingInstantDv(context.GetLastIndex())), 1),		ObjectModelEntryFlags::none },
 	{ "reducedAcceleration", OBJECT_MODEL_FUNC(InverseConvertAcceleration(self->Acceleration(context.GetLastIndex(), true)), 1),			ObjectModelEntryFlags::none },
 	{ "speed",				OBJECT_MODEL_FUNC(InverseConvertSpeedToMmPerMin(self->MaxFeedrate(context.GetLastIndex())), 1),					ObjectModelEntryFlags::none },
+	{ "state",				OBJECT_MODEL_FUNC(const_cast<const DriverStatus&>(self->driverState[context.GetLastIndex()]).ToString()),		ObjectModelEntryFlags::liveNotPanelDue },
 	{ "stepPos",			OBJECT_MODEL_FUNC(self->GetLiveMotorPosition(context.GetLastIndex())),											ObjectModelEntryFlags::liveNotPanelDue },
 	{ "stepsPerMm",			OBJECT_MODEL_FUNC(self->DriveStepsPerMm(context.GetLastIndex()), 2),											ObjectModelEntryFlags::none },
 	{ "userPosition",		OBJECT_MODEL_FUNC_NOSELF(reprap.GetGCodes().GetUserCoordinate(reprap.GetGCodes().GetCurrentMovementState(context), context.GetLastIndex()), 3), ObjectModelEntryFlags::live },
@@ -307,6 +308,7 @@ constexpr ObjectModelTableEntry Move::objectModelTable[] =
 	{ "printingJerk",		OBJECT_MODEL_FUNC(InverseConvertSpeedToMmPerMin(self->GetPrintingInstantDv(ExtruderToLogicalDrive(context.GetLastIndex()))), 1),	ObjectModelEntryFlags::none },
 	{ "rawPosition",		OBJECT_MODEL_FUNC_NOSELF(reprap.GetGCodes().GetRawExtruderTotalByDrive(context.GetLastIndex()), 1), 								ObjectModelEntryFlags::liveNotPanelDue },
 	{ "speed",				OBJECT_MODEL_FUNC(InverseConvertSpeedToMmPerMin(self->MaxFeedrate(ExtruderToLogicalDrive(context.GetLastIndex()))), 1),				ObjectModelEntryFlags::none },
+	{ "state",				OBJECT_MODEL_FUNC(const_cast<const DriverStatus&>(self->driverState[ExtruderToLogicalDrive(context.GetLastIndex())]).ToString()),	ObjectModelEntryFlags::liveNotPanelDue },
 	{ "stepsPerMm",			OBJECT_MODEL_FUNC(self->DriveStepsPerMm(ExtruderToLogicalDrive(context.GetLastIndex())), 2),										ObjectModelEntryFlags::none },
 
 	// 11. move.extruders[].nonlinear members
@@ -354,11 +356,11 @@ constexpr uint8_t Move::objectModelTableDescriptor[] =
 	2,																		// section 7
 	4,																		// section 8
 #ifdef DUET_NG	// Duet WiFi/Ethernet doesn't have settable standstill current and doesn't support phase stepping
-	23,																		// section 9: move.axes[]
-	17,																		// section 10: move.extruders[]
+	24,																		// section 9: move.axes[]
+	18,																		// section 10: move.extruders[]
 #else
-	24 + (SUPPORT_PHASE_STEPPING || SUPPORT_CAN_EXPANSION),											// section 9: move.axes[]
-	18 + (SUPPORT_PHASE_STEPPING || SUPPORT_CAN_EXPANSION),											// section 10: move.extruders[]
+	25 + (SUPPORT_PHASE_STEPPING || SUPPORT_CAN_EXPANSION),					// section 9: move.axes[]
+	19 + (SUPPORT_PHASE_STEPPING || SUPPORT_CAN_EXPANSION),					// section 10: move.extruders[]
 #endif
 #if SUPPORT_NONLINEAR_EXTRUSION
 	3,																		// section 11: move.extruders[].nonlinear
@@ -748,7 +750,9 @@ void Move::Exit() noexcept
 													);
 						}
 
-						const MovementError err = rings[0].AddStandardMove(nextMove, !IsRawMotorMove(nextMove.moveType));
+						const MovementError err = (nextMove.isHoldJog != 0)
+													? rings[0].AddHoldJog(nextMove, !IsRawMotorMove(nextMove.moveType))
+														: rings[0].AddStandardMove(nextMove, !IsRawMotorMove(nextMove.moveType));
 						if (err == MovementError::ok)
 						{
 							const uint32_t now = millis();
@@ -812,7 +816,9 @@ void Move::Exit() noexcept
 							AxisAndBedTransform(nextMove.coords, nextMove.movementTool, true);
 						}
 
-						const MovementError err = rings[1].AddStandardMove(nextMove, !IsRawMotorMove(nextMove.moveType));
+						const MovementError err = (nextMove.isHoldJog != 0)
+													? rings[1].AddHoldJog(nextMove, !IsRawMotorMove(nextMove.moveType))
+														: rings[1].AddStandardMove(nextMove, !IsRawMotorMove(nextMove.moveType));
 						if (err == MovementError::ok)
 						{
 							const uint32_t now = millis();
@@ -857,6 +863,7 @@ void Move::Exit() noexcept
 		{
 			if (   moveState == MoveState::executing
 				&& reprap.GetGCodes().GetPauseState() == PauseState::notPaused	// for now we don't go into idle hold when we are paused (is this sensible?)
+				&& !IsFeedHoldActive()
 			   )
 			{
 				whenIdleTimerStarted = millis();				// record when we first noticed that the machine was idle
@@ -949,8 +956,7 @@ bool Move::SetKinematics(const char *_ecv_array _ecv_null name, int legacyType) 
 	{
 		return false;
 	}
-	delete kinematics;
-	kinematics = _ecv_not_null(nk);
+	ReplaceObject(kinematics, nk);						// switch the pointer before deleting, another task may be reporting the kinematics
 	reprap.MoveUpdated();
 	return true;
 }
@@ -1028,6 +1034,62 @@ void Move::GetStuckDiagnostics(uint32_t *_ecv_array words) const noexcept
 bool Move::PausePrint(MovementState& ms) noexcept
 {
 	return rings[ms.GetNumber()].PauseMoves(ms);
+}
+
+// Feed hold: stop all rings as soon as their jerk limits allow and keep the queued moves. The rings are always held together, so one flag describes the whole machine.
+// A simulation has no motion to hold and would only stall, so the request is ignored then; this can be reached from the urgent command scanner, not just from M25.1
+void Move::FeedHold() noexcept
+{
+	if (simulationMode == SimulationMode::off)
+	{
+		for (DDARing& ring : rings)
+		{
+			ring.Hold();
+		}
+		reprap.StateUpdated();
+	}
+}
+
+void Move::ReleaseFeedHold() noexcept
+{
+	if (IsFeedHoldActive())
+	{
+		for (DDARing& ring : rings)
+		{
+			ring.ReleaseHold(true);
+		}
+		reprap.StateUpdated();
+		MoveAvailable();										// the Move task may be sleeping on the held ring
+	}
+}
+
+bool Move::IsReturningToHeldPosition() const noexcept
+{
+	for (const DDARing& ring : rings)
+	{
+		if (ring.IsReturningToHeldPosition())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void Move::GetHeldPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept
+{
+	rings[ms.GetNumber()].GetHeldCoordinates(coords);
+}
+
+// Stop one motion system as soon as its jerk limits allow and discard its queued moves, ending any feed hold.
+// The caller holds a task critical section, so no RTOS call is allowed here; the Move task wakes up by itself when the next move arrives
+void Move::StopMoves(MovementState& ms, float stopCoords[MaxAxes]) noexcept
+{
+	const bool wasHeld = IsFeedHoldActive();
+	rings[ms.GetNumber()].StopMoves(ms, stopCoords);
+	if (wasHeld)
+	{
+		reprap.StateUpdated();
+	}
 }
 
 #if HAS_VOLTAGE_MONITOR || HAS_STALL_DETECT
@@ -1609,6 +1671,7 @@ inline void Move::WakeMoveTask() noexcept
 // Laser, IOBits and scanning Z probe support
 
 Task<Move::LaserTaskStackWords> *_ecv_null Move::laserTask = nullptr;		// the task used to manage laser power or IOBits
+ReadWriteLock Move::laserTaskLock;
 
 extern "C" [[noreturn]] void LaserTaskStart(void * pvParameters) noexcept
 {
@@ -1618,11 +1681,12 @@ extern "C" [[noreturn]] void LaserTaskStart(void * pvParameters) noexcept
 // This is called when laser mode is selected, or IOBits is enabled, or a scanning Z probe is configured, or extruder heater feedforward is configured, or M571 is used
 void Move::CreateLaserTask() noexcept
 {
-	TaskCriticalSectionLocker lock;
+	WriteLocker lock(laserTaskLock);			// make sure we don't create the task more than once
 	if (laserTask == nullptr)
 	{
-		laserTask = new Task<LaserTaskStackWords>;
-		laserTask->Create(LaserTaskStart, "LASER", nullptr, TaskPriority::LaserPriority);
+		Task<LaserTaskStackWords> * const newTask = new Task<LaserTaskStackWords>;
+		newTask->Create(LaserTaskStart, "LASER", nullptr, TaskPriority::LaserPriority);
+		laserTask = newTask;					// publish the task only when it can be notified
 	}
 }
 
@@ -2703,6 +2767,19 @@ bool Move::PhaseStepControlLoop() noexcept
 
 		if (dm->state != DMState::phaseStepping)
 		{
+			// Shut out the step interrupt and the tasks that insert DMs while we move this DM between the lists.
+			// A DM may have been inserted ahead of this one since we followed the link to it, so find the link again
+			BasePriorityBooster booster(NvicPriorityStep);
+			dmp = &phaseStepDMs;
+			while (*dmp != dm && *dmp != nullptr)
+			{
+				dmp = &(not_null(*dmp)->nextDM);
+			}
+			if (*dmp == nullptr)
+			{
+				break;
+			}
+
 			*dmp = dm->nextDM;
 			if (dm->drive >= MaxAxesPlusExtruders)
 			{
@@ -4045,10 +4122,34 @@ void Move::TurnSmartDriversOff() noexcept
 // In time we may use it to help implement interrupt-driven local endstops too, but for now those are checked in the step ISR by a direct call to CheckEndstops().
 void Move::OnEndstopOrZProbeStatesChanged() noexcept
 {
-	bool wakeAsyncSender;
+	bool wakeAsyncSender = false;
 	{
 		BasePriorityBooster booster(NvicPriorityStep);		// shut out the step interrupt
-		wakeAsyncSender = CheckEndstops(true);
+
+		// The active endstop list may be left over from an earlier move, so only check it while a segment that checks endstops is executing
+		MovementFlags flags;
+		flags.Clear();
+		for (const DriveMovement *_ecv_null dm = activeDMs; dm != nullptr; dm = dm->nextDM)
+		{
+			if (dm->state > DMState::starting)
+			{
+				flags |= dm->segmentFlags;
+			}
+		}
+#if SUPPORT_PHASE_STEPPING || SUPPORT_CLOSED_LOOP
+		for (const DriveMovement *_ecv_null dm = phaseStepDMs; dm != nullptr; dm = dm->nextDM)
+		{
+			if (dm->state > DMState::starting)
+			{
+				flags |= dm->segmentFlags;
+			}
+		}
+#endif
+
+		if (flags.checkEndstops)
+		{
+			wakeAsyncSender = CheckEndstops(true);
+		}
 	}
 	if (wakeAsyncSender) { CanInterface::WakeAsyncSender(); }
 }

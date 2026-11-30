@@ -418,6 +418,11 @@ void ExpressionValue::ExtractRequestedPart(const StringRef& rslt, bool quoteStri
 			p = strchr(p + 1, '|');
 		}
 		const size_t indexOfDivider2 = (p == nullptr) ? strlen(sVal) : p - sVal;
+		if (p != nullptr)
+		{
+			p = strchr(p + 1, '|');
+		}
+		const size_t indexOfDivider3 = (p == nullptr) ? strlen(sVal) : p - sVal;
 
 		switch((ExpansionDetail)param)
 		{
@@ -464,7 +469,16 @@ void ExpressionValue::ExtractRequestedPart(const StringRef& rslt, bool quoteStri
 			if (strlen(sVal) > indexOfDivider2)
 			{
 				if (quoteStrings) { rslt.cat('"'); }
-				rslt.cat(sVal + indexOfDivider2 + 1);
+				rslt.catn(sVal + indexOfDivider2 + 1, indexOfDivider3 - indexOfDivider2 - 1);
+				if (quoteStrings) { rslt.cat('"'); }
+			}
+			break;
+
+		case ExpansionDetail::bootloaderVersion:
+			if (strlen(sVal) > indexOfDivider3)
+			{
+				if (quoteStrings) { rslt.cat('"'); }
+				rslt.cat(sVal + indexOfDivider3 + 1);
 				if (quoteStrings) { rslt.cat('"'); }
 			}
 			break;
@@ -928,7 +942,7 @@ void ObjectModel::ReportItemAsJsonFull(OutputBuffer *buf, ObjectExplorationConte
 			{
 				const char *endptr;
 				const int32_t index = StrToI32(filter, &endptr);
-				const auto bm = Bitmap<uint64_t>::MakeFromRaw(val.uVal);
+				const auto bm = Bitmap<uint64_t>::MakeFromRaw(val.Get56BitValue());
 				int bitNumber;
 				if (endptr == filter || *endptr != ']' || index < 0 || (bitNumber = bm.GetSetBitNumber(index)) < 0)
 				{
@@ -1307,9 +1321,9 @@ decrease(strlen(idString))	// recursion variant
 				context.SetObsoleteFieldQueried();
 			}
 			idString = GetNextElement(idString);
+			ReadLocker lock(GetObjectLock(tableNumber));
 			const ExpressionValue val = e->func(this, context);
 			context.CheckStack(StackUsage::GetObjectValue_noTable);
-			ReadLocker lock(GetObjectLock(tableNumber));
 			return GetObjectValue(context, classDescriptor, val, idString);
 		}
 		if (tableNumber != 0)

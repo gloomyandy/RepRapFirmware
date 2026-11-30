@@ -100,12 +100,6 @@ Pin Serial1RxTxPins[NumberSerialPins];
     bool SbcMode;
 #endif
 
-#if USE_SPICAN
-    Pin CanCsPin;
-    SSPChannel CanSpiChannel;
-    uint32_t CanSpiFrequency;
-#endif
-
 #if STM32H7
     Pin CanReadPin;
     Pin CanWritePin;

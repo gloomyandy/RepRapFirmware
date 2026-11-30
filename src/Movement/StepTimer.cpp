@@ -391,20 +391,12 @@ void StepTimer::DisableTimerInterrupt() noexcept
 	static uint32_t originalOffset = 0;
 
 #if EXTERNAL_CAN_TIMESTAMP_COUNTER
-# if USE_SPICAN
-	// With SPI_CAN we use a timer on the SPI CAN-FD device so we still need to adjust to step clocks
-	uint32_t localTimeNow;
-	uint16_t timeStampNow;
-	CanInterface::GetTimeStampCounters(timeStampNow, localTimeNow);
-	const uint32_t timeStampDelay = ((uint32_t)((timeStampNow - timeStamp) & 0xFFFF) * CanInterface::GetTimeStampPeriod()) >> 6;	// timestamp counter is 16 bits
-# else
 	// On other devices the timestamp counter is the lower 16 bits of the step counter
 	const uint32_t localTimeNow = StepTimer::GetTimerTicks();
 	const uint32_t timeStampDelay = (uint32_t)((localTimeNow - timeStamp) & 0xFFFF);
-# endif
 #else
 	if (timeStamp != lastTimeSyncMessageStamp) { return; }
-	const uint32_t timeStampDelay = (((uint32_t)(lastCurrentTimeStamp - timeStamp) & 0x0000FFFF) * (uint32_t)CanInterface::GetTimeStampPeriod()) >> 6;	// timestamp counter is 16 bits
+	const uint32_t timeStampDelay = (((uint32_t)(lastCurrentTimeStamp - timeStamp) & 0x0000FFFF) * (uint32_t)CanInterface::GetTimeStampPeriod(0)) >> 6;	// timestamp counter is 16 bits
 	const uint32_t localTimeNow = lastStepTime;
 #endif
 

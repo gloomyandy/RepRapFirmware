@@ -544,6 +544,7 @@ private:
 	DriverType typ;
 	static const uint8_t ReadRegCRCs[NumReadRegisters];		// CRCs of the messages needed to read the registers
 	volatile uint8_t specialReadRegisterNumber;				// the special register number we are reading
+	uint8_t specialReadRequestedNumber;						// the special register number that was last requested
 	volatile uint8_t specialWriteRegisterNumber;			// the special register number we are writing
 	bool enabled;											// true if driver is enabled
 	uint8_t iRun = 0;
@@ -933,13 +934,18 @@ GCodeResult Tmc22xxDriverState::GetAnyRegister(const StringRef& reply, uint8_t r
 {
 	if (specialReadRegisterNumber == 0xFE)
 	{
-		reply.printf("Register 0x%02x value 0x%08" PRIx32, regNum, readRegisters[ReadSpecial]);
 		specialReadRegisterNumber = 0xFF;
-		return GCodeResult::ok;
+		if (specialReadRequestedNumber == regNum)
+		{
+			reply.printf("Register 0x%02x value 0x%08" PRIx32, regNum, readRegisters[ReadSpecial]);
+			return GCodeResult::ok;
+		}
+		// else the value belongs to an earlier request that the caller gave up waiting for, so discard it
 	}
 
 	if (specialReadRegisterNumber == 0xFF)
 	{
+		specialReadRequestedNumber = regNum;
 		specialReadRegisterNumber = regNum;
 	}
 	return GCodeResult::notFinished;

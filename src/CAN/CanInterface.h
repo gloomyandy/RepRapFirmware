@@ -27,15 +27,14 @@ namespace CanInterface
 	constexpr uint32_t UsualResponseTimeout = 1000;				// how long we normally wait for a response, in milliseconds
 	constexpr uint32_t UsualSendTimeout = 200;					// how long we normally wait to send a message, in milliseconds
 
+	// This function is used only in preconditions
+	inline bool IsExpansionBoadAddress(CanAddress addr) noexcept { return addr <= CanId::MaxCanAddress && addr != GetCanAddress(); }
+
 	// Low level functions
 	void Init() noexcept;
 	void Shutdown() noexcept;
 	inline CanAddress GetCurrentMasterAddress() noexcept { return CanId::MasterAddress; }		// currently fixed, but might change in future
-#if USE_SPICAN
-	bool IsCanEnabled() noexcept;
-#endif
-
-	void ReportCanTiming(size_t port, const StringRef& reply) noexcept;
+	void ReportCanTiming(size_t bus, const StringRef& reply) noexcept;
 
 #if SUPPORT_REMOTE_COMMANDS
 	bool InExpansionMode() noexcept;
@@ -45,6 +44,7 @@ namespace CanInterface
 	void SendAnnounce(CanMessageBuffer *buf) noexcept;
 	void RaiseEvent(EventType type, uint16_t param, uint8_t device, const char *_ecv_array format, va_list vargs) noexcept;
 	void MainBoardAcknowledgedAnnounce() noexcept;
+	void MainBoardRequestedAnnounce() noexcept;
 	void LogIgnoredMovementMessage() noexcept;
 	void CheckBrs(const CanMessageTimeSync& msg) noexcept;
 	void UpdateSyncLockState(bool synced) noexcept;
@@ -59,33 +59,36 @@ namespace CanInterface
 	void SendMessageNoReplyNoFree(CanMessageBuffer *buf) noexcept;
 	void Diagnostics(const StringRef& reply) noexcept;
 	CanMessageBuffer *AllocateBuffer(const GCodeBuffer *_ecv_null gb) THROWS(GCodeException);
-	void CheckCanAddress(uint32_t address, const GCodeBuffer& gb) THROWS(GCodeException);
 #if TGBTC
 	void SendFirmwareUpdateRequest(CanMessageBuffer *buf) noexcept;
 	bool GetFirmwareUpdateResponse(CanMessageBuffer *buf) noexcept;
 #endif
 
-#if USE_SPICAN
-	void GetTimeStampCounters(uint16_t& canTimeStamp, uint32_t& stepTimeStamp) noexcept;
-#else
-	uint16_t GetTimeStampCounter() noexcept;
-#endif
+	uint16_t GetTimeStampCounter(size_t bus) noexcept;
 	uint32_t Convert16bitReceivedTimeStampTo32bits(uint16_t ts) noexcept;
 
-#if DUAL_CAN
-	CanAddress GetSplitAddress() noexcept;								// lowest address served by CAN0, 0 if CAN0 has no boards assigned
+	inline unsigned int GetCanInterfaceNumberFromBusNumber(size_t bus) noexcept
+	{
+		return CanBusParams[bus].instanceNumber;
+	}
+
+#if NUM_CAN_PORTS > 1
+	// These are used by Hangprinter
 	uint32_t SendPlainMessageNoFree(CanMessageBuffer *buf, uint32_t timeout = UsualSendTimeout) noexcept;
 	bool ReceivePlainMessage(CanMessageBuffer *null buf, uint32_t timeout = UsualResponseTimeout) noexcept;
 #endif
 
 #if !EXTERNAL_CAN_TIMESTAMP_COUNTER
-	uint16_t GetTimeStampPeriod() noexcept;					// return the period of the time stamp counter in units of 48MHz CAN clocks
+	uint16_t GetTimeStampPeriod(size_t bus) noexcept;				// return the period of the time stamp counter in units of 48MHz CAN clocks
 #endif
 
 	// Info functions
-	GCodeResult GetRemoteFirmwareDetails(uint32_t boardAddress, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException);
-	GCodeResult RemoteDiagnostics(MessageType mt, uint32_t boardAddress, unsigned int type, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException);
-	GCodeResult HandleM111(uint32_t boardAddress, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException);
+	GCodeResult GetRemoteFirmwareDetails(uint32_t boardAddress, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
+		pre(IsExpansionBoardAddress(boardAddress));
+	GCodeResult RemoteDiagnostics(MessageType mt, uint32_t boardAddress, unsigned int type, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
+		pre(IsExpansionBoardAddress(boardAddress));
+	GCodeResult HandleM111(uint32_t boardAddress, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
+		pre(IsExpansionBoardAddress(boardAddress));
 
 	// Motor control functions
 	void SendMotion(CanMessageBuffer *buf) noexcept;
@@ -145,7 +148,7 @@ namespace CanInterface
 	void SetStatusLedNormal() noexcept;
 #endif
 
-#if DUAL_CAN
+#if NUM_CAN_PORTS > 1
 namespace ODrive {
 	CanId ArbitrationId(DriverId driver, uint8_t cmd) noexcept;
 	CanMessageBuffer *_ecv_null PrepareSimpleMessage(DriverId const driver, const StringRef& reply) noexcept;

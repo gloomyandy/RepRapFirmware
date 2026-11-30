@@ -86,6 +86,8 @@ constexpr size_t NumFirmwareUpdateModules = 5;        // 3 modules, plus one for
 #define TRACK_OBJECT_NAMES               1
 #define HAS_DEFAULT_PSON_PIN             0
 #define SUPPORT_BME280                   1
+#define SUPPORT_BME68X                   1
+#define SUPPORT_ADS131A02                1
 #define SUPPORT_12864_LCD                1
 #define SUPPORT_PROBE_POINTS_FILE        1
 #define SUPPORT_KEEPOUT_ZONES            1
@@ -162,11 +164,14 @@ constexpr size_t MaxExtrudersPerTool = 12;
 
 constexpr unsigned int MaxTriggers = 32;            // Must be <= 32 because we store a bitmap of pending triggers in a uint32_t
 #if SUPPORT_CAN_EXPANSION
+# define NUM_CAN_PORTS			1
 constexpr size_t MaxCanDrivers = 30;
 constexpr size_t MaxCanBoards = 20;
-constexpr CanParameters PrimaryCanParams =
+constexpr CanParameters CanBusParams[NUM_CAN_PORTS] =
 {
+    {
 	.instanceNumber = 0
+    }
 };
 #endif
 #else
@@ -192,9 +197,9 @@ constexpr size_t MaxExtrudersPerTool = 8;
 
 constexpr unsigned int MaxTriggers = 16;            // Must be <= 32 because we store a bitmap of pending triggers in a uint32_t
 #if SUPPORT_CAN_EXPANSION
-constexpr size_t MaxCanDrivers = 8;
+# define NUM_CAN_PORTS			1
+constexpr size_t MaxCanDrivers = 16;
 constexpr size_t MaxCanBoards = 8;
-constexpr unsigned int CanDeviceNumber = 0;         // we use FDCAN1 (which is device 0)
 #endif
 #endif
 
@@ -273,11 +278,6 @@ extern SSPChannel TempSensorSSPChannel;
     extern bool SbcMode;
 #endif
 
-#if USE_SPICAN
-    extern Pin CanCsPin;
-    extern SSPChannel CanSpiChannel;
-    extern uint32_t CanSpiFrequency;
-#endif
 #if STM32H7
     extern Pin CanReadPin;
     extern Pin CanWritePin;

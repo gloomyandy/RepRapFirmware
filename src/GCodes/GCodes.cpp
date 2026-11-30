@@ -448,6 +448,21 @@ void GCodes::Spin() noexcept
 		ms.RefreshMachineCoordinates();
 	}
 
+	if (stopAndAbortRequested.exchange(false))
+	{
+		StopAndAbortMotion(*AutoPauseGCode());		// no channel of a user is the requester, so every macro goes
+	}
+
+	if (reprap.GetMove().IsFeedHoldActive())
+	{
+		SaveHoldRestorePoints();
+	}
+	else
+	{
+		holdRestorePointSaved = false;
+		RestoreReadAheadPositions();				// covers a release by the urgent command scanner, which runs outside this task
+	}
+
 #if NUM_ASYNC_CHANNELS != 0
 	if (emergencyStopCommanded)
 	{
@@ -538,6 +553,15 @@ bool GCodes::SpinGCodeBuffer(GCodeBuffer& gb) noexcept
 	bool result;
 
 	MutexLocker gbLock(gb.mutex);
+#if HAS_SBC_INTERFACE
+	if (gb.IsFailedMacroPending())
+	{
+		gb.CurrentFileMachineState().CloseFile();
+		gb.PopState(false);
+		gb.Init();
+		gb.SetFailedMacroPending(false);
+	}
+#endif
 	if (gb.GetState() == GCodeState::normal)
 	{
 		if (gb.LatestMachineState().messageAcknowledged)
@@ -595,9 +619,11 @@ bool GCodes::StartNextGCode(GCodeBuffer& gb, const StringRef& reply) noexcept
 	// - if the pause state is paused or resuming, don't execute
 	// - if the state is pausing then don't execute, unless we are executing a macro (because it could be the pause macro or filament change macro)
 	// - if there is a deferred pause pending, don't execute once we have finished the current macro
+	// - while a feed hold is active, don't execute at all, so that the move slot stays free for jogs and the held stream cannot read ahead any further
 	if (   gb.IsFileChannel()
 		&& (   pauseState > PauseState::pausing				// paused or resuming
 			|| (!gb.IsDoingFileMacro() && (deferredPauseCommandPending != nullptr || pauseState == PauseState::pausing))
+			|| reprap.GetMove().IsFeedHoldActive()
 		   )
 	   )
 	{
@@ -931,30 +957,63 @@ void GCodes::EndSimulation(GCodeBuffer *null gb) noexcept
 // Check for and execute triggers
 void GCodes::CheckTriggers() noexcept
 {
+	bool holdTriggerActive = false;
 	for (unsigned int i = 0; i < MaxTriggers; ++i)
 	{
 		if (!triggersPending.IsBitSet(i) && triggers[i].Check(i))
 		{
 			triggersPending.SetBit(i);
 		}
+		if (triggers[i].GetAction(i) == TriggerAction::feedHold && triggers[i].IsLevelActive())
+		{
+			holdTriggerActive = true;
+		}
+	}
+	feedHoldTriggerActive = holdTriggerActive;
+
+	// The hard-wired actions need neither the trigger channel nor the file system, so execute them at once and the most urgent first
+	if (triggersPending.IsNonEmpty())
+	{
+		static constexpr TriggerAction immediateActions[] = { TriggerAction::emergencyStop, TriggerAction::feedHoldAndAbort, TriggerAction::feedHold };
+		for (const TriggerAction immediateAction : immediateActions)
+		{
+			for (unsigned int i = 0; i < MaxTriggers; i++)
+			{
+				if (triggersPending.IsBitSet(i) && triggers[i].GetAction(i) == immediateAction)
+				{
+					triggersPending.ClearBit(i);
+					if (immediateAction == TriggerAction::emergencyStop)
+					{
+						DoEmergencyStop();
+						return;															// the reset has cleared all other pending triggers
+					}
+					if (!IsSimulating())
+					{
+						if (immediateAction == TriggerAction::feedHoldAndAbort)
+						{
+							StopAndAbortMotion(*AutoPauseGCode());					// no channel of a user is the requester, so every macro goes
+						}
+						else
+						{
+							reprap.GetMove().FeedHold();
+						}
+					}
+				}
+			}
+		}
 	}
 
-	// If any triggers are pending, activate the one with the lowest number
+	// If any other triggers are pending, activate the one with the lowest number
 	if (triggersPending.IsNonEmpty())
 	{
 		const unsigned int lowestTriggerPending = triggersPending.LowestSetBit();
-		if (lowestTriggerPending == 0)
+		if (!IsTriggerBusy() && TriggerGCode()->GetState() == GCodeState::normal)		// if we are not already executing a trigger or config.g
 		{
-			triggersPending.ClearBit(lowestTriggerPending);								// clear the trigger
-			DoEmergencyStop();
-		}
-		else if (!IsTriggerBusy() && TriggerGCode()->GetState() == GCodeState::normal)	// if we are not already executing a trigger or config.g
-		{
-			if (lowestTriggerPending == 1)
+			if (triggers[lowestTriggerPending].GetAction(lowestTriggerPending) == TriggerAction::pause)
 			{
-				if (!IsReallyPrinting())
+				if (!IsReallyPrinting() || reprap.GetMove().IsFeedHoldActive())
 				{
-					triggersPending.ClearBit(lowestTriggerPending);						// ignore a pause trigger if we are already paused or not printing
+					triggersPending.ClearBit(lowestTriggerPending);						// ignore a pause trigger if we are already paused, not printing or held
 				}
 				else if (DoAsynchronousPause(*TriggerGCode(), PrintPausedReason::trigger, GCodeState::pausing1))
 				{
@@ -1092,6 +1151,7 @@ bool GCodes::DoAsynchronousPause(GCodeBuffer& gb, PrintPausedReason reason, GCod
 			// Keep the Move task out until the waiting move has been discarded, else it can add that move to the ring after PausePrint has reset it
 			TaskCriticalSectionLocker lock;
 			movesSkipped = reprap.GetMove().PausePrint(ms);								// tell Move we wish to pause this queue
+			ms.jogReadAheadSaved = false;												// the restore point is the position to come back to now, not the read-ahead of the held stream
 			waitingMoveSkipped = !movesSkipped && ms.segmentsLeft != 0;
 			if (movesSkipped)
 			{
@@ -1113,6 +1173,9 @@ bool GCodes::DoAsynchronousPause(GCodeBuffer& gb, PrintPausedReason reason, GCod
 				ms.ClearMove();
 			}
 		}
+
+		// We may be spinning another channel, and the SBC task pops this channel's macros too (MacroCompleted), so keep it out while we change this channel
+		MutexLocker fileLock(fgb.mutex);
 
 		if (!movesSkipped && !waitingMoveSkipped)
 		{
@@ -1611,7 +1674,7 @@ bool GCodes::SaveMoveStateResumeInfo(const MovementState& ms, FileStore * const 
 		if (ms.currentTool->GetSpindleNumber() >= 0)
 		{
 			// Set the spindle RPM
-			const Spindle& spindle = platform.AccessSpindle(ms.currentTool->GetSpindleNumber() >= 0);
+			const Spindle& spindle = platform.AccessSpindle(ms.currentTool->GetSpindleNumber());
 			switch (spindle.GetState().RawValue())
 			{
 			case SpindleState::stopped:
@@ -2227,6 +2290,7 @@ bool GCodes::DoStraightMove(GCodeBuffer& gb, bool isCoordinated) THROWS(GCodeExc
 	ms.raw.usePressureAdvance = false;
 	ms.raw.linearAxesMentioned = false;
 	ms.raw.rotationalAxesMentioned = false;
+	ms.raw.isHoldJog = (!gb.IsFileChannel() && reprap.GetMove().IsFeedHoldActive()) ? 1 : 0;	// AllowJogWhileHeld has let this move through, so it runs ahead of the held moves
 
 #if SUPPORT_SCANNING_PROBES
 	ms.raw.scanningProbeMove = false;
@@ -2553,8 +2617,11 @@ bool GCodes::DoStraightMove(GCodeBuffer& gb, bool isCoordinated) THROWS(GCodeExc
 			float maxDistance = 0.0;
 			for (size_t axis = 0; axis < numVisibleAxes; ++axis)
 			{
-				speeds[axis] -= ms.initialCoords[axis];									// convert to movement amount
-				if (speeds[axis] > maxDistance) { maxDistance = speeds[axis]; }
+				speeds[axis] = ms.raw.coords[axis] - ms.initialCoords[axis];				// get movement amount
+				if (fabsf(speeds[axis]) > maxDistance)
+				{
+					maxDistance = fabsf(speeds[axis]);
+				}
 			}
 			const float speedFactor = ms.raw.feedRate/maxDistance;
 			for (size_t axis = 0; axis < numVisibleAxes; ++axis)
@@ -4342,6 +4409,15 @@ void GCodes::HandleReplyPreserveResult(GCodeBuffer& gb, GCodeResult rslt, const 
 	// Deal with replies to the SBC
 	if (gb.LatestMachineState().lastCodeFromSbc)
 	{
+		if (gb.IsReplyVoid())
+		{
+			if (rslt != GCodeResult::notFinished)
+			{
+				gb.SetReplyVoid(false);
+			}
+			return;
+		}
+
 		if (reply[0] == 0 && gb.IsAbortRequested() && !gb.IsAbortAllRequested())
 		{
 			// The SBC resolves the code that requested a single file abort itself, so this reply is surplus. It may also overtake
@@ -4467,6 +4543,13 @@ void GCodes::HandleReply(GCodeBuffer& gb, OutputBuffer *_ecv_null reply) noexcep
 	// Deal with replies to the SBC
 	if (gb.LatestMachineState().lastCodeFromSbc)
 	{
+		if (gb.IsReplyVoid())
+		{
+			gb.SetReplyVoid(false);
+			OutputBuffer::ReleaseAll(reply);
+			return;
+		}
+
 		platform.Message(gb.GetResponseMessageType(), reply);
 		return;
 	}

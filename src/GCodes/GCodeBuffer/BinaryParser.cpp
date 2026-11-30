@@ -32,15 +32,10 @@ void BinaryParser::Init() noexcept
 // CAUTION! This may be called with the task scheduler suspended, so don't do anything that might block or take more than a few microseconds to execute
 void BinaryParser::Put(const uint32_t *data, size_t len) noexcept
 {
-	// Buffer allocation happens dynamically when the GB is used for the first time.
+	// Buffer allocation happens dynamically when the GB is used for the first time, see SbcInterface::FillBuffer.
 	// Hence, in theory, it is possible for different GBs to have different buffer sizes
 	if (header == nullptr)
 	{
-		if (gb.buffer == nullptr)
-		{
-			gb.buffer = static_cast<char *>(Tasks::AllocPermanent(MaxGCodeBinaryLength, std::align_val_t(4)));
-			gb.bufferLength = MaxGCodeBinaryLength;
-		}
 		header = reinterpret_cast<CodeHeader *>(gb.buffer);
 	}
 
@@ -945,7 +940,7 @@ void BinaryParser::WriteParameters(const StringRef& s, bool quoteStrings) const 
 					{
 						s.cat(':');
 					}
-					s.cat(((const uint8_t*)val != 0) ? '1' : '0');
+					s.cat((*reinterpret_cast<const uint8_t*>(val) != 0) ? '1' : '0');
 					val += sizeof(uint8_t);
 				}
 				break;
@@ -954,7 +949,8 @@ void BinaryParser::WriteParameters(const StringRef& s, bool quoteStrings) const 
 			{
 				uint64_t ulVal;
 				memcpy(reinterpret_cast<char *>(&ulVal), val, sizeof(uint64_t));
-				s.catf("%" PRIu64, ulVal);
+				val += sizeof(uint64_t);
+				s.catf("%c%" PRIu64, param->letter, ulVal);
 				break;
 			}
 			case DataType::Null:

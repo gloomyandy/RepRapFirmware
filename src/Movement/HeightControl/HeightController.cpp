@@ -67,13 +67,13 @@ GCodeResult HeightController::Configure(GCodeBuffer& gb, const StringRef& reply)
 	{
 		CalcDerivedValues();
 
-		TaskCriticalSectionLocker lock;			// make sure we don't create the task more than once
-
+		WriteLocker lock(taskLock);				// make sure we don't create the task more than once
 		if (heightControllerTask == nullptr && sensorNumber >= 0)
 		{
 			state = PidState::stopped;
-			heightControllerTask = new Task<HeightControllerTaskStackWords>;
-			heightControllerTask->Create(HeightControllerTaskStart, "HEIGHT", (void*)this, TaskPriority::HeightFollowingPriority);
+			Task<HeightControllerTaskStackWords> * const newTask = new Task<HeightControllerTaskStackWords>;
+			newTask->Create(HeightControllerTaskStart, "HEIGHT", (void*)this, TaskPriority::HeightFollowingPriority);
+			heightControllerTask = newTask;		// publish the task only when it can be notified
 		}
 	}
 	else if (sensorNumber < 0)

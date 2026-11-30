@@ -648,7 +648,7 @@ const PacketHeader *DataTransfer::ReadPacket() noexcept
 		rxDataLength = rxHeader.dataLength;
 	}
 
-	if (rxPointer >= rxDataLength)
+	if (rxPointer + sizeof(PacketHeader) > rxDataLength)
 	{
 		return nullptr;
 	}
@@ -682,7 +682,7 @@ void DataTransfer::ReadGetObjectModel(size_t packetLength, const StringRef &key,
 {
 	// Read header
 	const GetObjectModelHeader *header = ReadDataHeader<GetObjectModelHeader>();
-	const char *data = ReadData(packetLength - sizeof(GetObjectModelHeader));
+	const char *data = ReadData((packetLength > sizeof(GetObjectModelHeader)) ? packetLength - sizeof(GetObjectModelHeader) : 0);
 
 	// Read key
 	key.copy(data, header->keyLength);
@@ -697,7 +697,7 @@ void DataTransfer::ReadPrintStartedInfo(size_t packetLength, const StringRef& fi
 	// Read header
 	const PrintStartedHeader *header = ReadDataHeader<PrintStartedHeader>();
 	info.Init();
-	info.numFilaments = header->numFilaments;
+	info.numFilaments = min<size_t>(header->numFilaments, ARRAY_SIZE(info.filamentNeeded));
 	info.numLayers = header->numLayers;
 	info.lastModifiedTime = header->lastModifiedTime;
 	info.fileSize = header->fileSize;
@@ -709,8 +709,8 @@ void DataTransfer::ReadPrintStartedInfo(size_t packetLength, const StringRef& fi
 
 	// Read filaments
 	memset(info.filamentNeeded, 0, ARRAY_SIZE(info.filamentNeeded) * sizeof(float));
-	const char *data = ReadData(packetLength - sizeof(PrintStartedHeader));
-	size_t filamentsSize = info.numFilaments * sizeof(float);
+	const char *data = ReadData((packetLength > sizeof(PrintStartedHeader)) ? packetLength - sizeof(PrintStartedHeader) : 0);
+	size_t filamentsSize = header->numFilaments * sizeof(float);
 	memcpyf(info.filamentNeeded, reinterpret_cast<const float *>(data), info.numFilaments);
 	data += filamentsSize;
 
@@ -747,7 +747,7 @@ GCodeChannel DataTransfer::ReadEvaluateExpression(size_t packetLength, const Str
 	const CodeChannelHeader *header = ReadDataHeader<CodeChannelHeader>();
 
 	// Read expression
-	size_t expressionLength = packetLength - sizeof(CodeChannelHeader);
+	size_t expressionLength = (packetLength > sizeof(CodeChannelHeader)) ? packetLength - sizeof(CodeChannelHeader) : 0;
 	const char *expressionData = ReadData(expressionLength);
 	expression.copy(expressionData, expressionLength);
 
@@ -849,6 +849,16 @@ GCodeChannel DataTransfer::ReadSetLastCodeResult(GCodeResult& result) noexcept
 	// Read values
 	result = header->result;
 	return GCodeChannel(header->channel);
+}
+
+void DataTransfer::ReadObjectModelKeyChanged(size_t packetLength, const StringRef& key) noexcept
+{
+	// Read header
+	const StringHeader *header = ReadDataHeader<StringHeader>();
+
+	// Read key
+	const size_t keyLength = (packetLength > sizeof(StringHeader)) ? packetLength - sizeof(StringHeader) : 0;
+	key.copy(ReadData(keyLength), min<size_t>(header->length, keyLength));
 }
 
 void DataTransfer::ExchangeHeader() noexcept
@@ -2057,7 +2067,7 @@ bool DataTransfer::WriteFileData(FileHandle handle, const char *data, size_t& le
 {
 	// Check if anything can be written
 	size_t freeSpace = FreeTxSpace();
-	if (freeSpace <= sizeof(FileHandleHeader))
+	if (freeSpace <= sizeof(PacketHeader) + sizeof(FileHandleHeader))
 	{
 		return false;
 	}

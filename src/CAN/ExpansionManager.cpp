@@ -47,9 +47,16 @@ constexpr ObjectModelArrayTableEntry ExpansionManager::objectModelArrayTable[] =
 
 DEFINE_GET_OBJECT_MODEL_ARRAY_TABLE(ExpansionManager)
 
+// A board can be listed from its status reports before its announcement has set its bus
+static ExpressionValue GetCanInterfaceValue(size_t busPlusOne) noexcept
+{
+	return (busPlusOne == 0) ? ExpressionValue(nullptr) : ExpressionValue((int32_t)CanInterface::GetCanInterfaceNumberFromBusNumber(busPlusOne - 1));
+}
+
 constexpr ObjectModelTableEntry ExpansionManager::objectModelTable[] =
 {
 	// 0. boards[] members
+	{ "bootloaderVersion",	OBJECT_MODEL_FUNC(self->FindIndexedBoard(context.GetLastIndex()).typeName, ExpansionDetail::bootloaderVersion),	ObjectModelEntryFlags::none },
 	{ "canAddress",			OBJECT_MODEL_FUNC((int32_t)(&(self->FindIndexedBoard(context.GetLastIndex())) - self->boards)),					ObjectModelEntryFlags::none },
 	{ "closedLoop",			OBJECT_MODEL_FUNC_IF(self->FindIndexedBoard(context.GetLastIndex()).hasClosedLoop, self, 4),					ObjectModelEntryFlags::none },
 	{ "drivers",			OBJECT_MODEL_FUNC_ARRAY_IF(self->FindIndexedBoard(context.GetLastIndex()).HasDrivers(), 0),						ObjectModelEntryFlags::liveNotPanelDue },
@@ -61,6 +68,7 @@ constexpr ObjectModelTableEntry ExpansionManager::objectModelTable[] =
 	{ "firmwareVersion",	OBJECT_MODEL_FUNC(self->FindIndexedBoard(context.GetLastIndex()).typeName, ExpansionDetail::firmwareVersion),	ObjectModelEntryFlags::none },
 	{ "freeRam",			OBJECT_MODEL_FUNC((int32_t)self->FindIndexedBoard(context.GetLastIndex()).neverUsedRam),						ObjectModelEntryFlags::liveNotPanelDue },
 	{ "inductiveSensor",	OBJECT_MODEL_FUNC_IF(self->FindIndexedBoard(context.GetLastIndex()).hasInductiveSensor, self, 5),				ObjectModelEntryFlags::none },
+	{ "interface",			OBJECT_MODEL_FUNC(GetCanInterfaceValue(self->FindIndexedBoard(context.GetLastIndex()).busPlusOne)),				ObjectModelEntryFlags::none },
 	{ "maxMotors",			OBJECT_MODEL_FUNC((int32_t)self->FindIndexedBoard(context.GetLastIndex()).numDrivers),							ObjectModelEntryFlags::none },
 	{ "mcuTemp",			OBJECT_MODEL_FUNC_IF(self->FindIndexedBoard(context.GetLastIndex()).hasMcuTemp, self, 1),						ObjectModelEntryFlags::liveNotPanelDue },
 	{ "name",				OBJECT_MODEL_FUNC(self->FindIndexedBoard(context.GetLastIndex()).typeName, ExpansionDetail::longName),			ObjectModelEntryFlags::none },
@@ -97,7 +105,7 @@ constexpr ObjectModelTableEntry ExpansionManager::objectModelTable[] =
 constexpr uint8_t ExpansionManager::objectModelTableDescriptor[] =
 {
 	6,				// number of sections
-	17,				// section 0: boards[]
+	19,				// section 0: boards[]
 	3,				// section 1: mcuTemp
 	3,				// section 2: vIn
 	3,				// section 3: v12
@@ -114,7 +122,7 @@ ExpansionBoardData::ExpansionBoardData() noexcept
 	  driverData(nullptr),
 	  closedLoopRuns(0),
 	  connectionTimeoutSeconds(DefaultConnectionTimeoutSeconds),
-	  hasMcuTemp(false), hasVin(false), hasV12(false), hasAccelerometer(false),
+	  busPlusOne(0), hasMcuTemp(false), hasVin(false), hasV12(false), hasAccelerometer(false),
 	  state(BoardState::unknown), numDrivers(0)
 {
 }
@@ -127,6 +135,10 @@ ExpansionManager::ExpansionManager() noexcept : numExpansionBoards(0), numBoards
 // Update the state of a board. Caller should have a write lock on boardsLock before calling this.
 void ExpansionManager::UpdateBoardState(CanAddress address, BoardState newState) noexcept
 {
+	if (address >= ARRAY_SIZE(boards))
+	{
+		return;
+	}
 	ExpansionBoardData& board = boards[address];
 	TaskCriticalSectionLocker lock;
 
@@ -166,9 +178,13 @@ void ExpansionManager::ProcessAnnouncement(CanMessageBuffer *buf, bool isNewForm
 	if (src <= CanId::MaxCanAddress)
 	{
 		ExpansionBoardData& board = boards[src];
+#if SUPPORT_ACCELEROMETERS
+		bool boardRestarted = false;
+#endif
 		{
 			WriteLocker lock(boardsLock);
 
+			board.busPlusOne = buf->bus + 1;
 			board.neverUsedRam = 0;
 			board.whenLastStatusReportReceived = millis();
 			if (isNewFormat && buf->msg.announceV1.isReconnect)
@@ -183,7 +199,7 @@ void ExpansionManager::ProcessAnnouncement(CanMessageBuffer *buf, bool isNewForm
 					Event::AddEvent(EventType::expansion_reconnect, 0, src, 0, "");
 				}
 #if SUPPORT_ACCELEROMETERS
-				Accelerometers::RemoteBoardRestarted(src);
+				boardRestarted = true;
 #endif
 			}
 			board.hasVin = board.hasV12 = board.hasMcuTemp = false;
@@ -199,7 +215,7 @@ void ExpansionManager::ProcessAnnouncement(CanMessageBuffer *buf, bool isNewForm
 			UpdateBoardState(src, BoardState::unknown);
 			if (board.typeName == nullptr || strcmp(board.typeName, boardTypeAndFirmwareVersion.c_str()) != 0)
 			{
-				// To save memory, see if we already have another board with the same type name
+				// To save memory, see if we already have another board with the same type name, firmware version and bootloader version
 				const char *_ecv_array _ecv_null newTypeName = nullptr;
 				for (const ExpansionBoardData& data : boards)
 				{
@@ -243,8 +259,16 @@ void ExpansionManager::ProcessAnnouncement(CanMessageBuffer *buf, bool isNewForm
 			UpdateBoardState(src, BoardState::running);
 		}
 
+#if SUPPORT_ACCELEROMETERS
+		if (boardRestarted)
+		{
+			Accelerometers::RemoteBoardRestarted(src);		// file I/O must not hold boardsLock
+		}
+#endif
+
 		// Tell the sending board that we don't need any more announcements from it
 		buf->SetupRequestMessageNoRid<CanMessageAcknowledgeAnnounce>(CanInterface::GetCanAddress(), src);
+		buf->useBrs = false;
 		CanInterface::SendMessageNoReplyNoFree(buf);
 	}
 }
@@ -277,6 +301,10 @@ static void AdoptMovementDelay(uint32_t movementDelay, CanAddress address) noexc
 void ExpansionManager::ProcessBoardStatusReport(const CanMessageBuffer *buf) noexcept
 {
 	const CanAddress address = buf->id.Src();
+	if (address >= ARRAY_SIZE(boards))
+	{
+		return;
+	}
 	ExpansionBoardData& board = boards[address];
 	board.whenLastStatusReportReceived = millis();
 	if (board.state != BoardState::running && board.state != BoardState::flashing)
@@ -320,7 +348,7 @@ void ExpansionManager::ProcessBoardStatusReport(const CanMessageBuffer *buf) noe
 		board.hasInductiveSensor = msg.hasInductiveSensor;
 
 		size_t offset = msg.GetAnalogHandlesOffset();
-		for (unsigned int i = 0; i < msg.numAnalogHandles && offset + sizeof(AnalogHandleDataV1) < buf->dataLength; ++i)
+		for (unsigned int i = 0; i < msg.numAnalogHandles; i++)
 		{
 			AnalogHandleDataV1 data;
 			memcpy(&data, (const uint8_t *_ecv_array)&msg + offset, sizeof(AnalogHandleDataV1));
@@ -368,7 +396,7 @@ void ExpansionManager::ProcessBoardStatusReport(const CanMessageBuffer *buf) noe
 		board.hasInductiveSensor = msg.hasInductiveSensor;
 
 		size_t offset = msg.GetAnalogHandlesOffset();
-		for (unsigned int i = 0; i < msg.numAnalogHandles && offset + sizeof(AnalogHandleDataV0) < buf->dataLength; ++i)
+		for (unsigned int i = 0; i < msg.numAnalogHandles && offset + sizeof(AnalogHandleDataV0) <= buf->dataLength; i++)
 		{
 			AnalogHandleDataV0 data;
 			memcpy(&data, (const uint8_t *_ecv_array)&msg + offset, sizeof(AnalogHandleDataV0));
@@ -386,11 +414,15 @@ void ExpansionManager::ProcessBoardStatusReport(const CanMessageBuffer *buf) noe
 void ExpansionManager::ProcessDriveStatusReport(const CanMessageBuffer *buf) noexcept
 {
 	const CanAddress address = buf->id.Src();
+	if (address >= ARRAY_SIZE(boards))
+	{
+		return;
+	}
 	ExpansionBoardData& board = boards[address];
 	if (board.HasDrivers())
 	{
 		const CanMessageDriversStatus& msg = buf->msg.driversStatus;
-		for (size_t driver = 0; driver < min<size_t>(board.numDrivers, msg.numDriversReported); ++driver)
+		for (size_t driver = 0; driver < min<size_t>(board.numDrivers, msg.numDriversReported); driver++)
 		{
 			DriverData& dd = board.driverData[driver];
 			if (msg.hasClosedLoopData)
@@ -439,16 +471,19 @@ DriverMode ExpansionManager::GetDriverMode(DriverId did) const noexcept
 }
 
 // Return a pointer to the expansion board, if it is present
-const ExpansionBoardData *_ecv_null ExpansionManager::GetBoardDetails(uint8_t address) const noexcept
+const ExpansionBoardData *_ecv_null ExpansionManager::GetBoardDetails(CanAddress address) const noexcept
 {
 	return (address < ARRAY_SIZE(boards) && boards[address].state == BoardState::running) ? &boards[address] : nullptr;
+}
+
+size_t ExpansionManager::GetBusNumberPlusOneFor(CanAddress address) const noexcept
+{
+	return (address < ARRAY_SIZE(boards)) ? boards[address].busPlusOne : 0;
 }
 
 // Tell an expansion board to update
 GCodeResult ExpansionManager::UpdateRemoteFirmware(uint32_t boardAddress, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
 {
-	CanInterface::CheckCanAddress(boardAddress, gb);
-
 	const unsigned int moduleNumber = (gb.Seen('S')) ? gb.GetLimitedUIValue('S', 4) : 0;
 	if (moduleNumber != (unsigned int)FirmwareModule::main && moduleNumber != (unsigned int)FirmwareModule::bootloader)
 	{
@@ -534,7 +569,6 @@ void ExpansionManager::AddClosedLoopRun(CanAddress address, unsigned int numData
 
 GCodeResult ExpansionManager::ResetRemote(uint32_t boardAddress, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
 {
-	CanInterface::CheckCanAddress(boardAddress, gb);
 	CanMessageBuffer * const buf = CanInterface::AllocateBuffer(&gb);
 	const CanRequestId rid = CanInterface::AllocateRequestId(boardAddress, buf);
 	buf->SetupRequestMessage<CanMessageReset>(rid, CanInterface::GetCanAddress(), (uint8_t)boardAddress);
@@ -617,7 +651,7 @@ GCodeResult ExpansionManager::ConfigureConnectionTimeout(GCodeBuffer& gb, const 
 {
 	if (gb.Seen('B'))
 	{
-		const uint32_t address = gb.GetLimitedUIValue('B', 1, CanId::MaxCanAddress + 1);
+		const uint32_t address = gb.GetCanAddress('B', false, true);
 		if (gb.Seen('T'))
 		{
 			const uint32_t timeout = gb.GetLimitedUIValue('T', MinConnectionTimeoutSeconds, std::numeric_limits<uint16_t>::max() + 1);

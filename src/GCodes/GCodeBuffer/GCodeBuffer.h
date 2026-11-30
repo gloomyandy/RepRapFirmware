@@ -136,6 +136,9 @@ public:
 	void GetDriverIdArray(DriverId arr[], size_t& length) THROWS(GCodeException);	// Get a :-separated list of drivers after a key letter
 	ExpressionValue GetExpression() THROWS(GCodeException);							// Get a general expression enclosed in { } after a key letter
 	bool GetStringOrUIValue(uint32_t& ival, const StringRef& str) THROWS(GCodeException);	// Get an unsigned integer or nonempty string after a key letter
+#if SUPPORT_CAN_EXPANSION
+	CanAddress GetCanAddress(char c, bool allowOwnAddress, bool allowFirmareUpdateAdress) THROWS(GCodeException);	// Get a CAN address
+#endif
 
 	bool TryGetFValue(char c, float& val, bool& seen) THROWS(GCodeException);
 	bool TryGetIValue(char c, int32_t& val, bool& seen) THROWS(GCodeException);
@@ -233,7 +236,7 @@ public:
 
 	bool IsAbortRequested() const noexcept { return abortFile; }			// Is the cancellation of the current file requested?
 	bool IsAbortAllRequested() const noexcept { return abortAllFiles; }		// Is the cancellation of all files being executed on this channel requested?
-	void FileAbortSent() noexcept { abortFile = abortAllFiles = false; }	// Called when the SBC has been notified about a file (or all files) being closed
+	void FileAbortSent() noexcept { abortFile = false; abortAllFiles = false; }	// Called when the SBC has been notified about a file (or all files) being closed
 
 	bool IsMessagePromptPending() const noexcept { return messagePromptPending; }	// Is the SBC supposed to be notified about a message waiting for acknowledgement?
 	void MessagePromptSent() noexcept { messagePromptPending = false; }				// Called when the SBC has been notified about a message waiting for acknowledgement
@@ -242,11 +245,17 @@ public:
 
 	bool IsInvalidated() const noexcept { return invalidated; }				// Indicates if the channel is invalidated
 	void Invalidate(bool i = true) noexcept { invalidated = i; }			// Invalidate this channel (or not)
+	bool IsFailedMacroPending() const noexcept { return failedMacroPending; }	// Does the main task have to pop a macro that failed on the SBC?
+	void SetFailedMacroPending(bool p) noexcept { failedMacroPending = p; }	// Request or clear that pop
+	bool IsReplyVoid() const noexcept { return replyVoid; }					// Has the SBC dropped the code that is still being executed?
+	void SetReplyVoid(bool v) noexcept { replyVoid = v; }					// Set whether the reply to the current code must be discarded
 
 	bool IsSendRequested() const noexcept { return sendToSbc; }				// Is this code supposed to be sent to the SBC
 	void SendToSbc() noexcept { sendToSbc = true; }							// Send this code to the attached SBC
 	void SentToSbc() noexcept;												// Code has been sent to the SBC, wait for it to finish
 	bool IsExecutingOnSbc() const noexcept { return bufferState == GCodeBufferState::executingOnSbc; }
+	bool HasBuffer() const noexcept { return buffer != nullptr; }			// Has the code buffer been allocated?
+	void AllocateBinaryBuffer() noexcept;									// Allocate the code buffer for binary codes
 #endif
 
 	GCodeState GetState() const noexcept;
@@ -277,7 +286,10 @@ public:
 
 	bool IsWritingBinary() const noexcept;						// Returns true if writing binary
 	bool WriteBinaryToFile(char b) noexcept;					// Write a byte to the file, returning true if the upload is now complete
+	size_t WriteBinaryBlock(const char *_ecv_array buf, size_t len) noexcept;	// Write a block of a binary upload of known size, return how many bytes were used
+	FilePosition GetBinaryBytesRemaining() const noexcept;		// Bytes still to come in a binary upload of known size, else 0
 	void FinishWritingBinary() noexcept;
+	void AbortFileWrite() noexcept;								// Close the file being written without completing it or sending a reply
 #endif
 
 	const char *_ecv_array _ecv_null DataStart() const noexcept;	// Get the start of the current command
@@ -399,17 +411,19 @@ private:
 	bool isBinaryBuffer;
 
 	uint8_t
-		macroJustStarted : 1,		// Whether the GB has just started a macro file
 		macroFileError : 1,			// Whether the macro file could be opened or if an error occurred
 		macroFileEmpty : 1;			// Whether the macro file is actually empty
 
 	// Cleared by the SBC task under the GB mutex but set by the main task without it (MessageBoxClosed, AbortFile from other channels),
 	// so each has a byte of its own: a stale read-modify-write of a shared bitfield byte would undo the SBC task's change
-	bool abortFile;					// Whether to abort the last file on the stack
-	bool abortAllFiles;				// Whether to abort all opened files
+	bool macroJustStarted;			// Whether the GB has just started a macro file
+	volatile bool abortFile;		// Whether to abort the last file on the stack. Volatile because AbortFile relies on the order of its writes to this and abortAllFiles
+	volatile bool abortAllFiles;	// Whether to abort all opened files
 	bool sendToSbc;					// Indicates if the GB string content is supposed to be sent to the SBC
 	bool messagePromptPending;		// Has the SBC been notified about a message waiting for acknowledgement?
 	bool messageAcknowledged;		// Last message has been acknowledged
+	bool failedMacroPending;		// Set by the SBC task, the main task pops the failed macro
+	bool replyVoid;					// The SBC no longer expects a reply to the code being executed
 
 	// Accessed only by the SBC task
 	bool invalidated;				// Set to true if the GB content is not valid and about to be cleared
