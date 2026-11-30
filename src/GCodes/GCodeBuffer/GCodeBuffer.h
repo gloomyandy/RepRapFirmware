@@ -312,6 +312,9 @@ public:
 	bool IsCancelWaitRequested() noexcept;
 
 	void RestartFrom(FilePosition pos) noexcept;
+#if HAS_SBC_INTERFACE
+	void SetSbcJobFilePosition(FilePosition pos) noexcept;					// Set the file position that a pause reports until the SBC sends the next command
+#endif
 	void SetModalGCommand(int num) noexcept;
 
 #if HAS_MASS_STORAGE || HAS_EMBEDDED_FILES
@@ -348,7 +351,12 @@ public:
 protected:
 	DECLARE_OBJECT_MODEL
 
+	// Construct a JSON representation of those parts of the object model requested by the user
+	// This overrides the standard definition because a live-only report of an unused input is left empty
+	void ReportAsJson(OutputBuffer *buf, ObjectExplorationContext& context, const ObjectModelClassDescriptor * null classDescriptor, uint8_t tableNumber, const char *_ecv_array filter) const THROWS(GCodeException) override;
+
 private:
+	bool IsUnused() const noexcept;										// true until the first code has been received on this channel
 	const char *_ecv_array GetStateText() const noexcept;
 
 	void SaveInvokingCommand() noexcept;								// remember the current command when pushing a macro frame
