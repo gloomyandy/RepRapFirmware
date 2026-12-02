@@ -271,7 +271,7 @@ static void DmaStart()
     for(uint32_t i = 0; i < SU_GAP_BITS; i++)
         SUDmaBits[SUBitCnt++] = SUSetBit;
     SetPinMode(SUPin, OUTPUT_HIGH, false);
-    HAL_DMA_RegisterCallback(&SUDma, HAL_DMA_XFER_HALFCPLT_CB_ID, nullptr);
+    //HAL_DMA_RegisterCallback(&SUDma, HAL_DMA_XFER_HALFCPLT_CB_ID, nullptr);
     DMA_Start_IT(&SUDma, (uint32_t)SUDmaBits, (uint32_t)SUPinSetClrPtr, SUBitCnt, DMA_NORMAL, DMA_MEMORY_TO_PERIPH, DMA_MINC_ENABLE);
     SUTimer.setOverflow(SUPeriod*SU_OVERSAMPLE, TICK_FORMAT);
     SUTimer.setCount(0, TICK_FORMAT);
@@ -353,6 +353,7 @@ void DMABitIOInit() noexcept
     SUDma.Init.PeriphBurst         = DMA_PBURST_SINGLE;
     HAL_DMA_Init(&SUDma);
     HAL_DMA_RegisterCallback(&SUDma, HAL_DMA_XFER_CPLT_CB_ID, DmaInterrupt);
+    HAL_DMA_RegisterCallback(&SUDma, HAL_DMA_XFER_HALFCPLT_CB_ID, DmaInterrupt);
     SUPin = NoPin;
     SUState = SUStates::idle;
     SUWaitingTask = 0;
@@ -407,9 +408,9 @@ bool NeopixelDMAWrite(Pin pin, uint32_t freq, uint8_t *bits, uint32_t cnt, uint3
     //debugPrintf("SUBitCnt %d\n", SUBitCnt);
     if (NeoAddToBuffer(NEO_BYTES_PER_BUFF)) SUState = (SUStates)((int)SUState+1);    
     //debugPrintf("SUBitCnt %d total buffer size (words) %d state %d\n", SUBitCnt, NEO_BYTES_PER_BUFF*NEO_WORDS_PER_BYTE*2, SUState);
-    HAL_DMA_RegisterCallback(&SUDma, HAL_DMA_XFER_HALFCPLT_CB_ID, DmaInterrupt);
+    //HAL_DMA_RegisterCallback(&SUDma, HAL_DMA_XFER_HALFCPLT_CB_ID, DmaInterrupt);
     SUWaitingTask = TaskBase::GetCallerTaskHandle();
-    DMA_Start_IT(&SUDma, (uint32_t)SUDmaBits, (uint32_t)SUPinSetClrPtr, NEO_BYTES_PER_BUFF*NEO_WORDS_PER_BYTE*2, DMA_CIRCULAR, DMA_MEMORY_TO_PERIPH, DMA_MINC_ENABLE);
+    DMA_Start_IT(&SUDma, (uint32_t)SUDmaBits, (uint32_t)SUPinSetClrPtr, NEO_BYTES_PER_BUFF*NEO_WORDS_PER_BYTE*2, DMA_CIRCULAR, DMA_MEMORY_TO_PERIPH, DMA_MINC_ENABLE, DMA_INT_HALFCOMPLETE);
     SUTimer.setOverflow(period, TICK_FORMAT);
     SUTimer.setCount(0, TICK_FORMAT);
     SUTimer.resume();
