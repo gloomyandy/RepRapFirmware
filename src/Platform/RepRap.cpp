@@ -2479,7 +2479,11 @@ void RepRap::StartIap(c_string _ecv_null filename) noexcept
 // Helper function for diagnostic tests in Platform.cpp, to cause a deliberate divide-by-zero
 /*static*/ uint32_t RepRap::DoDivide(uint32_t a, uint32_t b) noexcept
 {
-	return a/b;
+	// Hide both 'a' and 'b' from LTO constant propagation
+	__asm__ volatile ("" : "+r"(a), "+r"(b)); 
+	volatile uint32_t result = a/b;
+	return result;
+	//return a/b;
 }
 
 // Helper function for diagnostic tests in Platform.cpp, to cause a deliberate OOM fault
