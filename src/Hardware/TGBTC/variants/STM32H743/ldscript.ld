@@ -2,8 +2,7 @@
 * RRF Memory configuration
 * The basic memory layout is:
 *  Bootloader 128K
-*  Entry point and vectors and main RRF code 2048K - 128K - 128K
-*  PMD Reset data and calibration settings 128K
+*  Entry point and vectors and main RRF code 2048K - 128K
 */
 
 /* Entry Point */
@@ -12,15 +11,15 @@ ENTRY(Reset_Handler)
 /* Memories definition */
 MEMORY
 {
-    DTCMRAM	(xrw)	: ORIGIN = 0x20000000,	LENGTH = 128K
-    ITCMRAM	(xrw)	: ORIGIN = 0x00000000,	LENGTH = 64K
-    RAM_D1	(xrw)	: ORIGIN = 0x24000000,	LENGTH = 512K - 64K
+    DTCMRAM (xrw) : ORIGIN = 0x20000000,  LENGTH = 128K
+    ITCMRAM (xrw) : ORIGIN = 0x00000000,  LENGTH = 64K
+    RAM_D1  (xrw) : ORIGIN = 0x24000000,  LENGTH = 512K - 64K
     /* We need buffer space that is not cached in D1 for use with SDIO and DMA */
-    RAM_D1NC (xrw): ORIGIN = 0x24070000,	LENGTH = 64K
-    RAM_D2	(xrw)	: ORIGIN = 0x30000000,	LENGTH = 288K
-    RAM_D3	(xrw)	: ORIGIN = 0x38000000,	LENGTH = 64K
-    FLASH	(rx)	: ORIGIN = 0x8020000,	LENGTH = 2048K - 128K - 128K
-    RESETDATA (rx) : ORIGIN = 0x81E0000, LENGTH = 128K
+    RAM_D1NC (xrw): ORIGIN = 0x24070000,  LENGTH = 64K
+    RAM_D2  (xrw) : ORIGIN = 0x30000000,  LENGTH = 288K
+    RAM_D3  (xrw) : ORIGIN = 0x38000000,  LENGTH = 64K
+    BKPSRAM (rw)  : ORIGIN = 0x38800000,  LENGTH = 4K
+    FLASH (rx)    : ORIGIN = 0x8020000,   LENGTH = 2048K - 128K - 4K
 
 }
 
@@ -122,15 +121,6 @@ SECTIONS
   } >RAM_D1 AT> FLASH
   _firmware_end = _sidata + (_edata - _sdata);
 
-  .reset_data (NOLOAD) :
-  {
-    . = ALIGN(4);
-    __reset_data_start = .;
-    KEEP(*(.reset_data))
-    . = ALIGN(4);
-    __reset_data_end = .;
-  } >RESETDATA
-
   /* Uninitialized data section into "RAM_D1" Ram type memory */
   . = ALIGN(4);
   .bss :
@@ -185,6 +175,14 @@ SECTIONS
     libgcc.a ( * )
   }
 
+
+  .ram_backup (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.ram_backup .ram_backup.*)
+  } >BKPSRAM
+
+
   .ARM.attributes 0 : { *(.ARM.attributes) }
   PROVIDE(_nocache_ram_start = ORIGIN(RAM_D2));
   PROVIDE(_nocache_ram_end = ORIGIN(RAM_D2) + LENGTH(RAM_D2));
@@ -199,5 +197,8 @@ SECTIONS
   PROVIDE(_estack = __StackTop);
 
   PROVIDE(_firmware_crc = _firmware_end);
+  PROVIDE(_flash_start = ORIGIN(FLASH));
   PROVIDE(_flash_size = LENGTH(FLASH));
+  PROVIDE(_backup_ram_start = ORIGIN(BKPSRAM));
+  PROVIDE(_backup_ram_size = LENGTH(BKPSRAM));
 }

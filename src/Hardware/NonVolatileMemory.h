@@ -27,9 +27,13 @@ public:
 	int8_t GetThermistorHighCalibration(unsigned int inputNumber) noexcept;
 	void SetThermistorLowCalibration(unsigned int inputNumber, int8_t val) noexcept;
 	void SetThermistorHighCalibration(unsigned int inputNumber, int8_t val) noexcept;
-#if TGBTC && SUPPORT_REMOTE_COMMANDS
+#if TGBTC
+	void Init() noexcept;
+	static void Diagnostics(MessageType mtype) noexcept;
+# if SUPPORT_REMOTE_COMMANDS
 	void SetCanExpansionAddress(CanAddress addr) noexcept;
 	CanAddress GetCanExpansionAddress() noexcept;
+# endif
 #endif
 
 	static constexpr unsigned int NumberOfResetDataSlots = 3;
@@ -63,6 +67,9 @@ private:
 
 	alignas(4) NVM buffer;
 	NvmState state;
+#if TGBTC
+	static __attribute__((__section__(".ram_backup"), used)) uint8_t SavedData[];
+#endif
 };
 
 #endif /* SRC_HARDWARE_NONVOLATILEMEMORY_H_ */

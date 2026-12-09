@@ -28,6 +28,7 @@
 #include "Hardware/SoftwareReset.h"
 #include "Hardware/ExceptionHandlers.h"
 #include "NonVolatileMemory.h"
+#include "ResetCause.h"
 
 #include "pinmap.h"
 
@@ -51,7 +52,9 @@ extern uint32_t _nocache2_ram_end;
 #endif
 #include <Cache.h>
 #endif
-
+extern uint32_t _backup_ram_start;
+extern uint32_t _backup_ram_size;
+extern uint32_t _firmware_end;
 
 char BoardName[MaxBoardNameLength] = "unknown";
 char BoardLongName[MaxBoardNameLength] = "unknown";
@@ -198,6 +201,8 @@ static const boardConfigEntry_t boardConfigs[]=
 #endif
 };
 
+static __attribute__((__section__(".ram_backup"), used)) uint32_t BackupRAMTest;
+
 
 static void ClearConfig() noexcept
 {
@@ -330,6 +335,7 @@ public:
     void loadFromBackupRAM() noexcept;
     bool isEqual(InMemoryBoardConfiguration& other) noexcept;
 private:
+    static __attribute__((__section__(".ram_backup"), used)) uint32_t SavedConfigData[];
     static constexpr uint32_t validSignature = 0xBCBC0002;
     static constexpr uint32_t invalidSignature = 0xBAD0BAD1;
     static constexpr int maxData = 512;
@@ -338,6 +344,7 @@ private:
     uint32_t length;
     uint8_t data[maxData];
 };
+__attribute__((__section__(".ram_backup"), used)) uint32_t InMemoryBoardConfiguration::SavedConfigData[sizeof(InMemoryBoardConfiguration)/sizeof(uint32_t)];
 
 bool InMemoryBoardConfiguration::isValid() noexcept
 {
@@ -383,32 +390,12 @@ void InMemoryBoardConfiguration::getConfiguration() noexcept
 
 void InMemoryBoardConfiguration::saveToBackupRAM() noexcept
 {
-    // enable access to backup RAM
-#if STM32H7
-    __HAL_RCC_BKPRAM_CLK_ENABLE();
-    HAL_PWR_EnableBkUpAccess();
-    memcpy((void *)D3_BKPSRAM_BASE, this, sizeof(InMemoryBoardConfiguration));
-#else
-    __HAL_RCC_PWR_CLK_ENABLE();
-    __HAL_RCC_BKPSRAM_CLK_ENABLE();
-    HAL_PWR_EnableBkUpAccess();
-    memcpy((void *)BKPSRAM_BASE, this, sizeof(InMemoryBoardConfiguration));
-#endif
+    memcpy((void *)SavedConfigData, this, sizeof(InMemoryBoardConfiguration));
 }
 
 void InMemoryBoardConfiguration::loadFromBackupRAM() noexcept
 {
-    // enable access to backup RAM
-#if STM32H7
-    __HAL_RCC_BKPRAM_CLK_ENABLE();
-    HAL_PWR_EnableBkUpAccess();
-    memcpy(this, (void *)D3_BKPSRAM_BASE, sizeof(InMemoryBoardConfiguration));
-#else
-    __HAL_RCC_PWR_CLK_ENABLE();
-    __HAL_RCC_BKPSRAM_CLK_ENABLE();
-    HAL_PWR_EnableBkUpAccess();
-    memcpy(this, (void *)BKPSRAM_BASE, sizeof(InMemoryBoardConfiguration));
-#endif
+    memcpy(this, (void *)SavedConfigData, sizeof(InMemoryBoardConfiguration));
     //if (isValid())
         //debugPrintf("Loaded valid configuration data from backup RAM\n");
 }
@@ -685,6 +672,13 @@ CanAddress BoardConfig::GetSavedCanExpansionAddress() noexcept
 }
 #endif
 
+static void InitNVM()
+{
+    NonVolatileMemory mem;
+    mem.Init();
+}
+
+extern uint32_t g_pfnVectors;
 void BoardConfig::Init() noexcept
 {
     NVIC_SetPriorityGrouping(0);
@@ -723,11 +717,28 @@ void BoardConfig::Init() noexcept
     debugPrintf("Timer test elapsed: %u\n", (unsigned)(StepTimer::GetTimerTicks() - STime));
     debugPrintf("RNG test %u %u %u\n", (unsigned)random32(), (unsigned)random32(), (unsigned)random32());
 #endif
+// enable backup RAM.
+#if STM32H7
+    __HAL_RCC_BKPRAM_CLK_ENABLE();
+    HAL_PWR_EnableBkUpAccess();
+#else
+    __HAL_RCC_PWR_CLK_ENABLE();
+    __HAL_RCC_BKPSRAM_CLK_ENABLE();
+    HAL_PWR_EnableBkUpAccess();
+#endif
+    // Check reset cause and clear backup ram to a known state on power on, do not clear it on software resets
+    ResetCause_t ResetCause = GetResetCause();
+    if (ResetCause == RESET_CAUSE_POWER_ON_POWER_DOWN_RESET || ResetCause == RESET_CAUSE_BROWNOUT_RESET || ResetCause == RESET_CAUSE_LOW_POWER_RESET)
+    {
+        debugPrintf("Clearing backup RAM\n");
+        memset(&_backup_ram_start, 0xff, (uint32_t)&_backup_ram_size);
+    }
+    InitNVM();
     if (!LoadBoardDefaults())
     {
         // On test builds we may not have embedded data. We assume the Sd card is SDIO and
         // look for the config data on the card
-        MessageF(UsbMessage, "Embdded board config not found, please check you have the correct firmware file installed.\nAttempting to fall back to SDIO\n");
+        MessageF(UsbMessage, "Embedded board config not found, please check you have the correct firmware file installed.\nAttempting to fall back to SDIO\n");
         sdChannel = InitSDCard(SD_SDIO, true, true);
         if (!LoadBoardDefaults())
         {
@@ -1293,6 +1304,7 @@ void BoardConfig::Diagnostics(MessageType mtype) noexcept
 #endif
     MessageF(mtype, "\n== FLASH ==\n");
     MessageF(mtype, "Max firmware length %u bytes\n", IFLASH_SIZE);
+    NonVolatileMemory::Diagnostics(mtype);
     //MessageF(mtype, "\n== USB ==\n");
     //MessageF(mtype, "Read overrun %d\n", (int)USBReadOverrun);
     //USBReadOverrun = 0;
