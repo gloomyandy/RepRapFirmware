@@ -1,3 +1,8 @@
+Version 3.7.1
+=============
+* Duet3d 3.7.1
+* Removed RESET Section from flash memory to increase space for the firmware.
+
 Version 3.7.0+1
 ===================
 * Duet3d 3.7.0+1
