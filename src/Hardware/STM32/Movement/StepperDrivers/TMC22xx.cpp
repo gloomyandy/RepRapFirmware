@@ -1198,7 +1198,7 @@ inline void Tmc22xxDriverState::TransferDone() noexcept
 	if (sendData[2] & 0x80)								// if we were writing a register
 	{
 		const uint8_t currentIfCount = receiveData[18];
-		if (regnumBeingUpdated < NumWriteRegisters 
+		if (regnumBeingUpdated <= WriteSpecial
 		    && currentIfCount == (uint8_t)(lastIfCount + 1)
 			&& (sendData[2] & 0x7F) == ((regnumBeingUpdated == WriteSpecial) ? specialWriteRegisterNumber : WriteRegNumbers[regnumBeingUpdated])
 			&& receiveData[12] == 0x05
