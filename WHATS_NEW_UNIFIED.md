@@ -1,4 +1,4 @@
-Version 3.6.4
+Version 3.6.4+1
 ====================
 * Fixed problem with DMA SPI transfers incorrectly using 16bit mode (caused by SPI interrupt mode optimisation). Which caused accleromoters to fail to collect.
 * WiFi Firmware 3.1.4
